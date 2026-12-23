@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Gargantua & Endurance — Live Wallpaper</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #000000;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // ---------------------------------------------------------
+    // 1. SCENE, CAMERA & RENDERER SETUP
+    // ---------------------------------------------------------
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 0, 10);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.96;
+    document.body.appendChild(renderer.domElement);
+
+    // ---------------------------------------------------------
+    // 2. ENHANCED GRITTY METALLIC HULL TEXTURE
+    // ---------------------------------------------------------
+    function createHullTexture() {
+      const size = 256;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#383c44';
+      ctx.fillRect(0, 0, size, size);
+
+      for (let i = 0; i < 140; i++) {
+        const x = Math.floor(Math.random() * 16) * 16;
+        const y = Math.floor(Math.random() * 16) * 16;
+        const w = (1 + Math.floor(Math.random() * 2)) * 16;
+        const h = (1 + Math.floor(Math.random() * 2)) * 16;
+        const shade = 34 + Math.floor(Math.random() * 90);
+        ctx.fillStyle = `rgb(${shade}, ${shade + 1}, ${shade + 5})`;
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+      }
+
+      // Subtle warm cockpit / interior viewport slits
+      ctx.fillStyle = 'rgba(255, 224, 185, 0.72)';
+      for (let i = 0; i < 10; i++) {
+        const x = Math.floor(Math.random() * 32) * 8;
+        const y = Math.floor(Math.random() * 32) * 8;
+        ctx.fillRect(x, y, 4, 1.5);
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const hullTex = createHullTexture();
+
+    // ---------------------------------------------------------
+    // 3. ENHANCED INTERACTIVE GARGANTUA GLSL SHADER
+    // ---------------------------------------------------------
+    const bhUniforms = {
+      uTime: { value: 0 },
+      uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
+      uMouse: { value: new THREE.Vector2(0, 0) },
+      uPointerUv: { value: new THREE.Vector2(0.5, 0.5) },
+      uPulsePos: { value: new THREE.Vector2(0.5, 0.5) },
+      uPulseTime: { value: 10.0 },
+      uPointerActive: { value: 0.0 }
+    };
+
+    const bhMaterial = new THREE.ShaderMaterial({
+      uniforms: bhUniforms,
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.9999, 1.0);
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform float uTime;
+        uniform vec2 uResolution;
+        uniform vec2 uMouse;
+        uniform vec2 uPointerUv;
+        uniform vec2 uPulsePos;
+        uniform float uPulseTime;
+        uniform float uPointerActive;
+        varying vec2 vUv;
+
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        vec2 hash2(vec2 p) {
+          p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+          return fract(sin(p) * 43758.5453);
+        }
+
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash(i);
+          float b = hash(i + vec2(1.0, 0.0));
+          float c = hash(i + vec2(0.0, 1.0));
+          float d = hash(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+          for (int i = 0; i < 6; i++) {
+            v += a * noise(p);
+            p = rot * p * 2.04;
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        float ridgedFbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.55;
+          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+          for (int i = 0; i < 5; i++) {
+            float n = 1.0 - abs(noise(p) * 2.0 - 1.0);
+            v += a * n * n;
+            p = rot * p * 2.06;
+            a *= 0.48;
+          }
+          return v;
+        }
+
+        vec3 starLayer(vec2 uv, float scale, float threshold, float time) {
+          vec2 gv = fract(uv * scale) - 0.5;
+          vec2 id = floor(uv * scale);
+          vec2 rnd = hash2(id);
+          if (rnd.x < threshold) return vec3(0.0);
+
+          vec2 offset = (rnd - 0.5) * 0.78;
+          float d = length(gv - offset);
+          float twinkle = 0.78 + 0.22 * sin(time * (0.9 + rnd.y * 2.4) + rnd.x * 75.0);
+          float core = smoothstep(0.064, 0.0, d);
+          float halo = exp(-d * 22.0) * 0.22;
+          vec3 col = mix(vec3(0.68, 0.82, 1.0), vec3(1.0, 0.92, 0.84), rnd.y);
+          return col * (core + halo) * twinkle;
+        }
+
+        vec3 aces(vec3 x) {
+          return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+        }
+
+        void main() {
+          vec2 aspect = vec2(uResolution.x / uResolution.y, 1.0);
+          vec2 uv = (vUv - 0.5) * aspect;
+
+          // ---------------- INTERACTIVE TOUCH / CLICK SPACETIME WARP ----------------
+          vec2 ptr = (uPointerUv - 0.5) * aspect;
+          vec2 toPtr = uv - ptr;
+          float ptrDist = length(toPtr);
+          float lensStrength = 0.018 * uPointerActive * exp(-ptrDist * 4.5);
+          uv -= normalize(toPtr + 0.0001) * lensStrength;
+
+          vec2 pulseCenter = (uPulsePos - 0.5) * aspect;
+          vec2 toPulse = uv - pulseCenter;
+          float pulseDist = length(toPulse);
+          float waveRadius = uPulseTime * 0.85;
+          float waveEnv = exp(-pow((pulseDist - waveRadius) * 14.0, 2.0)) * exp(-uPulseTime * 1.45);
+          uv += normalize(toPulse + 0.0001) * waveEnv * 0.038;
+
+          uv -= uMouse * 0.015;
+
+          // Gargantua position on the right half of the frame
+          vec2 bhCenter = vec2(0.32, 0.0);
+          vec2 p = uv - bhCenter;
+
+          // Clean, pure circular event horizon
+          float r = length(p);
+          float angle = atan(p.y, p.x);
+
+          // Gravitational bending of background stars
+          float lensPull = 1.0 - 0.30 / (r * 2.1 + 0.22);
+          vec2 starUv = (p * lensPull) + bhCenter;
+
+          // Cold, pitch-dark cinematic space backdrop
+          vec3 col = vec3(0.002, 0.002, 0.004);
+
+          float rs = 0.10; // Smaller pure circular black void
+          float starFade = smoothstep(rs + 0.03, rs + 0.48, r);
+          col += starLayer(starUv, 42.0, 0.912, uTime) * 0.85 * starFade;
+          col += starLayer(starUv + 14.7, 96.0, 0.948, uTime * 0.7) * 0.45 * starFade;
+
+          // ---------------- MOVIE-ACCURATE SCORCHING PALETTE ----------------
+          vec3 cBlood = vec3(0.24, 0.022, 0.004);
+          vec3 cEmber = vec3(0.96, 0.32, 0.045);
+          vec3 cGold  = vec3(1.00, 0.78, 0.42);
+          vec3 cWhite = vec3(1.00, 0.97, 0.91);
+
+          // ---------------- MASSIVE, LAYERED LENSED RADIATION ARCHES ----------------
+          float innerCut = smoothstep(rs - 0.001, rs + 0.004, r);
+          float archDist = max(r - rs, 0.0);
+
+          // Multi-layered turbulent orbital filaments for deeper definition
+          vec2 flowDir1 = vec2(cos(angle) * 2.6 + uTime * 0.065, sin(angle) * 2.6);
+          vec2 flowDir2 = vec2(cos(angle) * 4.2 - uTime * 0.045, sin(angle) * 4.2);
+          float plasmaA = ridgedFbm(flowDir1 * 2.0 + vec2(r * 13.0 - uTime * 0.14));
+          float plasmaB = fbm(vec2(angle * 4.5 + uTime * 0.18, r * 22.0));
+          float plasmaC = ridgedFbm(flowDir2 * 1.6 + vec2(r * 24.0 - uTime * 0.22));
+          float archTex = plasmaA * 0.50 + plasmaB * 0.28 + plasmaC * 0.22;
+
+          float upperMask = smoothstep(-0.08, 0.24, p.y);
+          float lowerMask = smoothstep(0.06, -0.24, p.y);
+
+          float upperBand = exp(-pow(archDist * 2.9, 1.12)) * innerCut;
+          float lowerBand = exp(-pow(archDist * 3.4, 1.16)) * innerCut;
+
+          float flareBoost = 1.0 + waveEnv * 0.9;
+
+          float upperI = upperBand * (0.38 + 1.65 * archTex) * upperMask * flareBoost;
+          vec3 upperCol = mix(cBlood, cEmber, smoothstep(0.0, 0.26, upperI));
+          upperCol = mix(upperCol, cGold, smoothstep(0.26, 0.65, upperI));
+          upperCol = mix(upperCol, cWhite, smoothstep(0.65, 1.12, upperI));
+          col += upperCol * upperI * 1.7;
+
+          float lowerI = lowerBand * (0.28 + 1.35 * archTex) * lowerMask * flareBoost;
+          vec3 lowerCol = mix(cBlood, cEmber, smoothstep(0.0, 0.32, lowerI));
+          lowerCol = mix(lowerCol, cGold, smoothstep(0.32, 0.80, lowerI));
+          col += lowerCol * lowerI * 1.3;
+
+          // Subtle secondary outer scorching ring filament
+          float outerFilament = exp(-pow((r - (rs + 0.16)) * 22.0, 2.0)) * (0.25 + 0.75 * plasmaC) * innerCut;
+          col += mix(cEmber, cGold, plasmaA) * outerFilament * 0.55 * flareBoost;
+
+          // Razor-sharp inner photon ring hugging the clean rs = 0.10 circle
+          float photonRing = exp(-pow((r - (rs + 0.002)) * 240.0, 2.0)) * innerCut;
+          col += cWhite * photonRing * 2.7 * flareBoost;
+
+          // ---------------- TRUE PITCH-BLACK CIRCULAR VOID ----------------
+          float shadowMask = smoothstep(rs - 0.001, rs + 0.002, r);
+          col *= shadowMask;
+
+          // Huge outer scorching radiation aura
+          float radHalo = exp(-max(r - rs, 0.0) * 2.3) * 0.36 * shadowMask;
+          col += mix(cEmber, cGold, 0.35) * radHalo * flareBoost;
+
+          // Subtle faint glowing distortion halo around the active mouse/touch
+          float cursorGlow = exp(-ptrDist * 16.0) * 0.14 * uPointerActive;
+          col += mix(cEmber, cGold, 0.5) * cursorGlow;
+
+          // Visible shockwave shimmer ring on click/tap
+          col += mix(cGold, cWhite, 0.4) * waveEnv * 0.38;
+
+          // Subtle gritty film grain & deep ominous vignette
+          float grain = (hash(uv * uResolution + fract(uTime) * 100.0) - 0.5) * 0.02;
+          col += grain;
+          float vig = 1.0 - smoothstep(0.52, 1.45, length(vUv - 0.5));
+          col *= mix(0.45, 1.0, vig);
+
+          gl_FragColor = vec4(aces(col), 1.0);
+        }
+      `
+    });
+
+    const bgQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bhMaterial);
+    scene.add(bgQuad);
+
+    // ---------------------------------------------------------
+    // 4. HARSH, HIGH-CONTRAST SPACE LIGHTING
+    // ---------------------------------------------------------
+    const bhLight = new THREE.DirectionalLight(0xff9b3d, 6.8);
+    bhLight.position.set(14, 0.8, 1.5);
+    scene.add(bhLight);
+
+    const bounceLight = new THREE.DirectionalLight(0xff6b22, 1.15);
+    bounceLight.position.set(8, -4, 3);
+    scene.add(bounceLight);
+
+    const ambientLight = new THREE.AmbientLight(0x04060a, 0.12);
+    scene.add(ambientLight);
+
+    const rimLight = new THREE.DirectionalLight(0x4a7aff, 0.48);
+    rimLight.position.set(-12, 2.5, -9);
+    scene.add(rimLight);
+
+    // ---------------------------------------------------------
+    // 5. SILHOUETTE-HEAVY, MENACING ENDURANCE
+    // ---------------------------------------------------------
+    const shipGroup = new THREE.Group();
+
+    const hullDark = new THREE.MeshStandardMaterial({
+      color: 0x20242c,
+      map: hullTex,
+      bumpMap: hullTex,
+      bumpScale: 0.022,
+      roughness: 0.52,
+      metalness: 0.86
+    });
+    const hullMid = new THREE.MeshStandardMaterial({
+      color: 0x626873,
+      map: hullTex,
+      bumpMap: hullTex,
+      bumpScale: 0.018,
+      roughness: 0.40,
+      metalness: 0.74
+    });
+    const strobeMat = new THREE.MeshBasicMaterial({ color: 0xff2211 });
+
+    const moduleCount = 12;
+    const ringRadius = 1.12;
+    const strobes = [];
+
+    for (let i = 0; i < moduleCount; i++) {
+      const angle = (i / moduleCount) * Math.PI * 2;
+      const mod = new THREE.Group();
+      mod.position.set(Math.cos(angle) * ringRadius, Math.sin(angle) * ringRadius, 0);
+      mod.rotation.z = angle;
+
+      const isMain = i % 2 === 0;
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(isMain ? 0.28 : 0.22, isMain ? 0.36 : 0.26, isMain ? 0.24 : 0.20),
+        i % 3 === 0 ? hullMid : hullDark
+      );
+      mod.add(body);
+
+      const spine = new THREE.Mesh(
+        new THREE.BoxGeometry(0.06, isMain ? 0.42 : 0.30, isMain ? 0.30 : 0.24),
+        hullDark
+      );
+      spine.position.set(0.14, 0, 0);
+      mod.add(spine);
+
+      const tube = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.036, 0.036, 0.52, 8),
+        hullMid
+      );
+      tube.position.set(0, 0.28, 0);
+      mod.add(tube);
+
+      if (i % 3 === 0) {
+        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 6), strobeMat.clone());
+        beacon.position.set(0.18, 0.14, 0.12);
+        mod.add(beacon);
+        strobes.push({ mesh: beacon, phase: i * 1.9 });
+      }
+
+      shipGroup.add(mod);
+    }
+
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.36, 16), hullMid);
+    hub.rotation.x = Math.PI / 2;
+    shipGroup.add(hub);
+
+    const spokeGeo = new THREE.CylinderGeometry(0.018, 0.018, ringRadius * 2, 8);
+    shipGroup.add(new THREE.Mesh(spokeGeo, hullDark));
+
+    const spokeCross = new THREE.Mesh(spokeGeo, hullDark);
+    spokeCross.rotation.z = Math.PI / 2;
+    shipGroup.add(spokeCross);
+
+    shipGroup.scale.setScalar(0.56);
+    shipGroup.position.set(-3.95, 0.38, 1.2);
+    shipGroup.rotation.set(0.52, 0.92, -0.28);
+    scene.add(shipGroup);
+
+    // ---------------------------------------------------------
+    // 6. INTERACTIVE MOUSE & TOUCH EVENTS
+    // ---------------------------------------------------------
+    const mouseTarget = new THREE.Vector2(0, 0);
+    const mouseCurrent = new THREE.Vector2(0, 0);
+    let pointerActiveTarget = 0.0;
+    let shipJolt = 0.0;
+
+    function updatePointer(clientX, clientY) {
+      const u = clientX / window.innerWidth;
+      const v = 1.0 - clientY / window.innerHeight;
+      mouseTarget.set(u * 2 - 1, v * 2 - 1);
+      bhUniforms.uPointerUv.value.set(u, v);
+      pointerActiveTarget = 1.0;
+    }
+
+    function triggerPulse(clientX, clientY) {
+      const u = clientX / window.innerWidth;
+      const v = 1.0 - clientY / window.innerHeight;
+      bhUniforms.uPulsePos.value.set(u, v);
+      bhUniforms.uPulseTime.value = 0.0;
+      shipJolt = 1.0;
+    }
+
+    window.addEventListener('pointermove', (e) => updatePointer(e.clientX, e.clientY));
+    window.addEventListener('pointerdown', (e) => {
+      updatePointer(e.clientX, e.clientY);
+      triggerPulse(e.clientX, e.clientY);
+    });
+    window.addEventListener('pointerleave', () => { pointerActiveTarget = 0.0; });
+
+    window.addEventListener('resize', () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      bhUniforms.uResolution.value.set(w, h);
+    });
+
+    // ---------------------------------------------------------
+    // 7. ANIMATION LOOP
+    // ---------------------------------------------------------
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+
+      mouseCurrent.lerp(mouseTarget, 0.04);
+      bhUniforms.uTime.value = t;
+      bhUniforms.uMouse.value.copy(mouseCurrent);
+      bhUniforms.uPointerActive.value += (pointerActiveTarget - bhUniforms.uPointerActive.value) * 0.08;
+      bhUniforms.uPulseTime.value += dt;
+
+      shipJolt *= Math.exp(-dt * 4.5);
+      const joltOffset = Math.sin(t * 38.0) * shipJolt * 0.09;
+
+      shipGroup.rotation.z = -t * 0.12 - shipJolt * 0.08;
+      shipGroup.position.y = 0.38 + Math.sin(t * 0.32) * 0.08 + mouseCurrent.y * 0.08 + joltOffset;
+      shipGroup.position.x = -3.95 + Math.cos(t * 0.22) * 0.04 + mouseCurrent.x * 0.08;
+
+      for (const s of strobes) {
+        const pulse = Math.pow(0.5 + 0.5 * Math.sin(t * 2.2 + s.phase), 12.0);
+        s.mesh.visible = pulse > 0.35;
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
