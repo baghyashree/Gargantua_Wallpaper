@@ -30,3 +30,4 @@ Inspired by Gargantua from Christopher Nolan's *Interstellar*.
 ## 👩‍💻 Project
 
 Created as a creative coding experiment exploring interactive animations and visual effects.
+![Gargantua Preview](preview.png)
